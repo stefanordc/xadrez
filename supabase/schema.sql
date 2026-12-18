@@ -104,3 +104,10 @@ create policy "tournaments_own_all"
   on public.active_tournaments for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- Permissões de tabela para a role authenticated (usada também por login anônimo)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.ai_roster_states to authenticated;
+grant select, insert, update, delete on public.matches to authenticated;
+grant select, insert, update, delete on public.active_tournaments to authenticated;
