@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.5",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.94.0",

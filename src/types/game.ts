@@ -17,6 +17,7 @@ export type PlayStyle =
   | 'Criativo';
 
 export type GameMode =
+  | 'placement'
   | 'vs_ai'
   | 'learning'
   | 'guided'
@@ -72,12 +73,27 @@ export interface RatingHistoryPoint {
   mode: GameMode;
 }
 
+export interface PlacementGameRecord {
+  gameNumber: number; // 1..5
+  opponentId: string;
+  opponentName: string;
+  opponentFlag: string;
+  opponentRating: number;
+  playerColor: 'w' | 'b';
+  result: '1-0' | '0-1' | '1/2-1/2';
+  score: 1 | 0.5 | 0;
+  accuracy: number;
+  playedAt: string;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
   countryFlag: string;
-  rating: number;
-  peakRating: number;
+  rating: number | null; // NULL até completar os 5 jogos amistosos de avaliação
+  peakRating: number | null;
+  isCalibrated: boolean;
+  placementGames: PlacementGameRecord[];
   everReached2400: boolean;
   ratedGamesPlayed: number;
   wins: number;
@@ -126,8 +142,8 @@ export interface MatchRecord {
   playerColor: 'w' | 'b';
   whiteName: string;
   blackName: string;
-  whiteRatingBefore: number;
-  blackRatingBefore: number;
+  whiteRatingBefore: number | null;
+  blackRatingBefore: number | null;
   playerRatingDelta: number | null;
   kFactorUsed: number | null;
   result: '1-0' | '0-1' | '1/2-1/2';

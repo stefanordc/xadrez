@@ -1,4 +1,6 @@
-import type { FideTitle, SkillTier } from '../types/game';
+import type { AIPlayer, FideTitle, PlacementGameRecord, SkillTier } from '../types/game';
+
+export const PLACEMENT_GAMES_REQUIRED = 5;
 
 /**
  * Regulamento Oficial de Rating da FIDE (FIDE Rating Regulations - Handbook B.02)
@@ -232,3 +234,117 @@ export const TIER_METADATA: Record<
     description: 'A elite mundial do xadrez: cálculo profundo, repertório teórico e precisão cirúrgica.',
   },
 };
+
+/**
+ * Seleciona automaticamente o próximo adversário dos 5 amistosos de avaliação inicial.
+ * - Começa sempre pelo jogador mais fraco do ranking (Iniciante, ~450).
+ * - A cada partida seguinte, aumenta o nível do adversário (nunca repete nem regride),
+ *   calibrando o tamanho do salto conforme vitória, empate ou derrota no jogo anterior.
+ */
+export function pickNextPlacementOpponent(
+  placementGames: PlacementGameRecord[],
+  aiPlayers: AIPlayer[]
+): AIPlayer {
+  const sorted = [...aiPlayers].sort((a, b) => a.rating - b.rating);
+  const playedIds = new Set(placementGames.map((g) => g.opponentId));
+
+  if (placementGames.length === 0) {
+    return sorted[0];
+  }
+
+  const last = placementGames[placementGames.length - 1];
+  const stepIndex = Math.min(4, placementGames.length);
+
+  const winSteps = [0, 420, 340, 380, 420];
+  const drawSteps = [0, 220, 180, 200, 220];
+  const lossSteps = [0, 120, 100, 110, 120];
+
+  const step =
+    last.score === 1
+      ? winSteps[stepIndex]
+      : last.score === 0.5
+      ? drawSteps[stepIndex]
+      : lossSteps[stepIndex];
+
+  const targetRating = Math.min(2650, last.opponentRating + step);
+
+  // Filtrar candidatos estritamente mais fortes que o último adversário e ainda não enfrentados
+  const strongerUnplayed = sorted.filter(
+    (p) => !playedIds.has(p.id) && p.rating > last.opponentRating
+  );
+  const pool =
+    strongerUnplayed.length > 0
+      ? strongerUnplayed
+      : sorted.filter((p) => !playedIds.has(p.id));
+
+  if (pool.length === 0) return sorted[sorted.length - 1];
+
+  return pool.reduce((best, curr) =>
+    Math.abs(curr.rating - targetRating) < Math.abs(best.rating - targetRating) ? curr : best
+  );
+}
+
+export interface PlacementCalibrationResult {
+  initialRating: number;
+  totalScore: number;
+  averageOpponentRating: number;
+  averageAccuracy: number;
+  tier: SkillTier;
+  title: FideTitle;
+}
+
+/**
+ * Calcula o rating inicial oficial após os 5 jogos amistosos usando
+ * Rating de Performance FIDE por Máxima Verossimilhança (MLE):
+ * encontra R tal que sum(1 / (1 + 10^((R_i - R) / 400))) = S.
+ */
+export function calculateInitialFideRatingFromPlacement(
+  placementGames: PlacementGameRecord[]
+): PlacementCalibrationResult {
+  const n = placementGames.length || 1;
+  const totalScore = placementGames.reduce((acc, g) => acc + g.score, 0);
+  const averageOpponentRating = Math.round(
+    placementGames.reduce((acc, g) => acc + g.opponentRating, 0) / n
+  );
+  const averageAccuracy = Number(
+    (placementGames.reduce((acc, g) => acc + g.accuracy, 0) / n).toFixed(1)
+  );
+
+  const oppRatings = placementGames.map((g) => g.opponentRating);
+  const minOpp = Math.min(...oppRatings);
+  const maxOpp = Math.max(...oppRatings);
+
+  let initialRating: number;
+
+  if (totalScore <= 0) {
+    initialRating = Math.max(400, Math.round(minOpp - 50));
+  } else if (totalScore >= n) {
+    initialRating = Math.min(2300, Math.round(maxOpp + 80));
+  } else {
+    // Busca binária para resolver o Rating de Performance FIDE (MLE)
+    let low = 400;
+    let high = 2600;
+    for (let iter = 0; iter < 40; iter++) {
+      const mid = (low + high) / 2;
+      let expectedSum = 0;
+      for (const rOpp of oppRatings) {
+        expectedSum += 1 / (1 + Math.pow(10, (rOpp - mid) / 400));
+      }
+      if (expectedSum < totalScore) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    initialRating = Math.max(400, Math.min(2300, Math.round((low + high) / 2)));
+  }
+
+  return {
+    initialRating,
+    totalScore,
+    averageOpponentRating,
+    averageAccuracy,
+    tier: getTierFromRating(initialRating),
+    title: getTitleForRating(initialRating),
+  };
+}

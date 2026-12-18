@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { GameArena } from './components/GameArena';
 import {
   ProfileCareerModal,
@@ -6,11 +6,21 @@ import {
 } from './components/LeaderboardAndProfileModal';
 import { MainMenu } from './components/MainMenu';
 import { OpponentSelectLobby } from './components/OpponentSelectLobby';
+import { PlacementIntroModal, PlacementResultModal } from './components/PlacementModals';
 import { PostGameReview } from './components/PostGameReview';
 import { TournamentHub } from './components/TournamentHub';
+import { UNTIMED_CONTROL } from './data/timeControls';
 import { db } from './services/databaseAdapter';
-import { calculateFideRatingChange, getTierFromRating } from './services/fideRating';
+import {
+  calculateFideRatingChange,
+  calculateInitialFideRatingFromPlacement,
+  getTierFromRating,
+  pickNextPlacementOpponent,
+  PLACEMENT_GAMES_REQUIRED,
+  type PlacementCalibrationResult,
+} from './services/fideRating';
 import { sfx } from './services/soundEffects';
+import type { CloudSyncStatus } from './services/supabaseSync';
 import {
   recordUserTournamentResultAndAdvance,
   startNewTournament,
@@ -20,6 +30,7 @@ import type {
   AIPlayer,
   GameMode,
   MatchRecord,
+  PlacementGameRecord,
   TimeControlConfig,
   TournamentPairing,
   TournamentTemplate,
@@ -40,6 +51,7 @@ type ScreenState =
       autoRotate2P?: boolean;
       tournamentPairingId?: string;
       tournamentHeaderLabel?: string;
+      placementHeaderLabel?: string;
     }
   | { view: 'tournament_hub' }
   | { view: 'review'; record: MatchRecord; returnTo: 'menu' | 'tournament_hub' };
@@ -52,13 +64,36 @@ export function App() {
     db.getActiveTournament()
   );
 
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('offline_unconfigured');
   const [screen, setScreen] = useState<ScreenState>({ view: 'menu' });
   const [showRankingModal, setShowRankingModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showPlacementIntro, setShowPlacementIntro] = useState(false);
+  const [calibrationReveal, setCalibrationReveal] = useState<PlacementCalibrationResult | null>(
+    null
+  );
 
   useEffect(() => {
     sfx.enabled = user.soundEnabled;
   }, [user.soundEnabled]);
+
+  // Sincronização inicial com Supabase PostgreSQL (quando configurado via .env)
+  useEffect(() => {
+    let active = true;
+    db.syncWithCloud().then((res) => {
+      if (!active) return;
+      setCloudStatus(res.status);
+      if (res.updatedFromCloud) {
+        setUser(db.getUserProfile());
+        setAiPlayers(db.getAIPlayers());
+        setMatches(db.getMatches());
+        setActiveTournament(db.getActiveTournament());
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSaveUser = (updated: UserProfile) => {
     setUser(updated);
@@ -72,13 +107,117 @@ export function App() {
     handleSaveUser(updated);
   };
 
+  // Próximo adversário e cor designados automaticamente para a avaliação inicial
+  const nextPlacementOpponent = useMemo(
+    () => pickNextPlacementOpponent(user.placementGames, aiPlayers),
+    [aiPlayers, user.placementGames]
+  );
+  const nextPlacementColor: 'w' | 'b' = user.placementGames.length % 2 === 0 ? 'w' : 'b';
+
+  const launchNextPlacementGame = () => {
+    const gameNum = user.placementGames.length + 1;
+    setShowPlacementIntro(false);
+    setScreen({
+      view: 'arena',
+      mode: 'placement',
+      opponent: nextPlacementOpponent,
+      playerColor: nextPlacementColor,
+      timeControl: UNTIMED_CONTROL,
+      rated: false,
+      placementHeaderLabel: `Avaliação Inicial • Amistoso ${gameNum} de ${PLACEMENT_GAMES_REQUIRED}`,
+    });
+  };
+
   const handleMatchFinished = (rawRecord: MatchRecord, openReviewImmediately: boolean) => {
     if (screen.view !== 'arena') return;
 
     const finalRecord: MatchRecord = { ...rawRecord };
-    const isRatedMatch = screen.rated && screen.mode !== 'two_players' && screen.opponent !== null;
+    const updatedUser: UserProfile = {
+      ...user,
+      placementGames: [...user.placementGames],
+      ratingHistory: [...user.ratingHistory],
+      trophies: [...user.trophies],
+    };
 
-    const updatedUser: UserProfile = { ...user };
+    // ==================== FLUXO DE 5 AMISTOSOS DE AVALIAÇÃO ====================
+    if (screen.mode === 'placement' && screen.opponent) {
+      const userScore: 1 | 0.5 | 0 =
+        rawRecord.result === '1/2-1/2'
+          ? 0.5
+          : (rawRecord.result === '1-0' && screen.playerColor === 'w') ||
+            (rawRecord.result === '0-1' && screen.playerColor === 'b')
+          ? 1
+          : 0;
+
+      const userAccuracy =
+        screen.playerColor === 'w'
+          ? rawRecord.whiteAccuracy ?? 50
+          : rawRecord.blackAccuracy ?? 50;
+
+      const placementEntry: PlacementGameRecord = {
+        gameNumber: updatedUser.placementGames.length + 1,
+        opponentId: screen.opponent.id,
+        opponentName: screen.opponent.name,
+        opponentFlag: screen.opponent.countryFlag,
+        opponentRating: screen.opponent.rating,
+        playerColor: screen.playerColor,
+        result: rawRecord.result,
+        score: userScore,
+        accuracy: userAccuracy,
+        playedAt: new Date().toISOString(),
+      };
+
+      updatedUser.placementGames.push(placementEntry);
+
+      if (updatedUser.placementGames.length >= PLACEMENT_GAMES_REQUIRED) {
+        const calibration = calculateInitialFideRatingFromPlacement(updatedUser.placementGames);
+        updatedUser.isCalibrated = true;
+        updatedUser.rating = calibration.initialRating;
+        updatedUser.peakRating = calibration.initialRating;
+        updatedUser.title = calibration.title;
+        updatedUser.everReached2400 = calibration.initialRating >= 2400;
+        updatedUser.ratingHistory = [
+          {
+            date: new Date().toISOString(),
+            rating: calibration.initialRating,
+            delta: 0,
+            opponentName: 'Avaliação Inicial (5 amistosos)',
+            opponentRating: calibration.averageOpponentRating,
+            result:
+              calibration.totalScore > 2.5
+                ? 'win'
+                : calibration.totalScore < 2.5
+                ? 'loss'
+                : 'draw',
+            mode: 'placement',
+          },
+        ];
+        setCalibrationReveal(calibration);
+        setShowPlacementIntro(false);
+      } else {
+        setShowPlacementIntro(true);
+      }
+
+      handleSaveUser(updatedUser);
+      db.saveMatch(finalRecord);
+      setMatches(db.getMatches());
+
+      if (openReviewImmediately && finalRecord.moves.length > 0) {
+        setScreen({ view: 'review', record: finalRecord, returnTo: 'menu' });
+      } else {
+        setScreen({ view: 'menu' });
+      }
+      return;
+    }
+
+    // ==================== FLUXO NORMAL (JOGADOR CALIBRADO) ====================
+    const isRatedMatch =
+      screen.rated &&
+      screen.mode !== 'two_players' &&
+      screen.opponent !== null &&
+      updatedUser.isCalibrated &&
+      updatedUser.rating !== null;
+
     let updatedAIs = [...aiPlayers];
 
     if (screen.mode !== 'two_players' && screen.opponent) {
@@ -94,9 +233,10 @@ export function App() {
       else if (userScore === 0.5) updatedUser.draws += 1;
       else updatedUser.losses += 1;
 
-      if (isRatedMatch) {
+      if (isRatedMatch && updatedUser.rating !== null) {
+        const previousUserRating = updatedUser.rating;
         const fideCalc = calculateFideRatingChange({
-          playerRating: updatedUser.rating,
+          playerRating: previousUserRating,
           opponentRating: screen.opponent.rating,
           score: userScore,
           ratedGamesPlayed: updatedUser.ratedGamesPlayed,
@@ -108,7 +248,7 @@ export function App() {
         finalRecord.kFactorUsed = fideCalc.kFactor;
 
         updatedUser.rating = fideCalc.newRating;
-        updatedUser.peakRating = Math.max(updatedUser.peakRating, fideCalc.newRating);
+        updatedUser.peakRating = Math.max(updatedUser.peakRating ?? 0, fideCalc.newRating);
         updatedUser.everReached2400 = fideCalc.everReached2400;
         updatedUser.ratedGamesPlayed += 1;
         updatedUser.title = fideCalc.achievedTitle;
@@ -128,7 +268,7 @@ export function App() {
         const aiScore = (1 - userScore) as 1 | 0.5 | 0;
         const aiCalc = calculateFideRatingChange({
           playerRating: screen.opponent.rating,
-          opponentRating: user.rating,
+          opponentRating: previousUserRating,
           score: aiScore,
           ratedGamesPlayed: screen.opponent.gamesPlayed,
           everReached2400: screen.opponent.rating >= 2400,
@@ -165,7 +305,7 @@ export function App() {
       );
 
       const userInTourney = updatedTourney.participants.find((p) => p.isUser);
-      if (userInTourney) {
+      if (userInTourney && updatedUser.rating !== null) {
         userInTourney.rating = updatedUser.rating;
         userInTourney.title = updatedUser.title;
       }
@@ -233,6 +373,9 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const anyModalOpen =
+    showRankingModal || showProfileModal || showPlacementIntro || calibrationReveal !== null;
+
   return (
     <>
       {screen.view === 'menu' && (
@@ -240,19 +383,29 @@ export function App() {
           user={user}
           aiPlayers={aiPlayers}
           activeTournament={activeTournament}
-          keyboardDisabled={showRankingModal || showProfileModal}
-          onSelectVsAI={() => setScreen({ view: 'lobby', mode: 'vs_ai' })}
-          onSelectLearningMode={() => setScreen({ view: 'lobby', mode: 'learning' })}
-          onSelectGuidedMode={() => setScreen({ view: 'lobby', mode: 'guided' })}
-          onSelectTournaments={() => setScreen({ view: 'tournament_hub' })}
-          onSelectTwoPlayers={() => setScreen({ view: 'lobby', mode: 'two_players' })}
-          onOpenRanking={() => setShowRankingModal(true)}
-          onOpenProfile={() => setShowProfileModal(true)}
+          cloudStatus={cloudStatus}
+          keyboardDisabled={anyModalOpen}
+          onStartPlacement={() => setShowPlacementIntro(true)}
+          onSelectVsAI={() => user.isCalibrated && setScreen({ view: 'lobby', mode: 'vs_ai' })}
+          onSelectLearningMode={() =>
+            user.isCalibrated && setScreen({ view: 'lobby', mode: 'learning' })
+          }
+          onSelectGuidedMode={() =>
+            user.isCalibrated && setScreen({ view: 'lobby', mode: 'guided' })
+          }
+          onSelectTournaments={() =>
+            user.isCalibrated && setScreen({ view: 'tournament_hub' })
+          }
+          onSelectTwoPlayers={() =>
+            user.isCalibrated && setScreen({ view: 'lobby', mode: 'two_players' })
+          }
+          onOpenRanking={() => user.isCalibrated && setShowRankingModal(true)}
+          onOpenProfile={() => user.isCalibrated && setShowProfileModal(true)}
           onToggleSound={handleToggleSound}
         />
       )}
 
-      {screen.view === 'lobby' && (
+      {screen.view === 'lobby' && user.isCalibrated && (
         <OpponentSelectLobby
           mode={screen.mode}
           user={user}
@@ -284,12 +437,13 @@ export function App() {
           secondPlayerName={screen.secondPlayerName}
           autoRotate2P={screen.autoRotate2P}
           tournamentHeaderLabel={screen.tournamentHeaderLabel}
+          placementHeaderLabel={screen.placementHeaderLabel}
           onMatchFinished={handleMatchFinished}
           onAbortToMenu={() => setScreen({ view: 'menu' })}
         />
       )}
 
-      {screen.view === 'tournament_hub' && (
+      {screen.view === 'tournament_hub' && user.isCalibrated && (
         <TournamentHub
           user={user}
           activeTournament={activeTournament}
@@ -317,14 +471,32 @@ export function App() {
           record={screen.record}
           onClose={() => setScreen({ view: screen.returnTo })}
           onPlayAgainLearning={
-            screen.record.mode === 'learning'
+            screen.record.mode === 'learning' && user.isCalibrated
               ? () => setScreen({ view: 'lobby', mode: 'learning' })
               : undefined
           }
         />
       )}
 
-      {showRankingModal && (
+      {screen.view === 'menu' && showPlacementIntro && !user.isCalibrated && (
+        <PlacementIntroModal
+          completedGames={user.placementGames}
+          nextOpponent={nextPlacementOpponent}
+          nextColor={nextPlacementColor}
+          onStartGame={launchNextPlacementGame}
+          onClose={() => setShowPlacementIntro(false)}
+        />
+      )}
+
+      {screen.view === 'menu' && calibrationReveal && (
+        <PlacementResultModal
+          calibration={calibrationReveal}
+          games={user.placementGames}
+          onContinue={() => setCalibrationReveal(null)}
+        />
+      )}
+
+      {showRankingModal && user.isCalibrated && (
         <WorldRankingModal
           user={user}
           aiPlayers={aiPlayers}
@@ -332,22 +504,25 @@ export function App() {
         />
       )}
 
-      {showProfileModal && (
+      {showProfileModal && user.isCalibrated && (
         <ProfileCareerModal
           user={user}
           matches={matches}
+          cloudStatus={cloudStatus}
           onClose={() => setShowProfileModal(false)}
           onUpdateNameAndFlag={(name, flag) => {
             const next = { ...user, name, countryFlag: flag };
             handleSaveUser(next);
           }}
-          onResetCareer={(startingRating, name) => {
-            const fresh = db.resetAllData(startingRating, name);
+          onResetCareer={(name, flag) => {
+            const fresh = db.resetAllData(name, flag);
             setUser(fresh);
             setAiPlayers(db.getAIPlayers());
             setMatches([]);
             setActiveTournament(null);
             setShowProfileModal(false);
+            setCalibrationReveal(null);
+            setShowPlacementIntro(true);
           }}
           onExportDatabase={handleExportDatabaseSnapshot}
           onOpenMatchReview={(m) => {

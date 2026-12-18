@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Database, Download, GraduationCap, RefreshCw, User, X } from 'lucide-react';
+import { Cloud, CloudOff, Crown, Database, Download, GraduationCap, RefreshCw, User, X } from 'lucide-react';
 import { getOfficialFideKFactor, getTierFromRating, TIER_METADATA } from '../services/fideRating';
+import { getLastCloudError, type CloudSyncStatus } from '../services/supabaseSync';
 import type { AIPlayer, MatchRecord, SkillTier, UserProfile } from '../types/game';
 
 interface WorldRankingModalProps {
@@ -16,6 +17,8 @@ export const WorldRankingModal: React.FC<WorldRankingModalProps> = ({
 }) => {
   const [tierFilter, setTierFilter] = useState<'all' | SkillTier>('all');
 
+  const userRating = user.rating ?? 400;
+
   const combined100 = useMemo(() => {
     const entries = [
       {
@@ -24,9 +27,9 @@ export const WorldRankingModal: React.FC<WorldRankingModalProps> = ({
         name: user.name,
         flag: user.countryFlag,
         country: 'Você',
-        rating: user.rating,
+        rating: userRating,
         title: user.title,
-        tier: getTierFromRating(user.rating),
+        tier: getTierFromRating(userRating),
         style: 'Jogador Humano',
       },
       ...aiPlayers.map((ai) => ({
@@ -162,9 +165,10 @@ export const WorldRankingModal: React.FC<WorldRankingModalProps> = ({
 interface ProfileCareerModalProps {
   user: UserProfile;
   matches: MatchRecord[];
+  cloudStatus: CloudSyncStatus;
   onClose: () => void;
   onUpdateNameAndFlag: (name: string, flag: string) => void;
-  onResetCareer: (startingRating: number, name: string) => void;
+  onResetCareer: (name: string, flag: string) => void;
   onExportDatabase: () => void;
   onOpenMatchReview: (match: MatchRecord) => void;
 }
@@ -172,6 +176,7 @@ interface ProfileCareerModalProps {
 export const ProfileCareerModal: React.FC<ProfileCareerModalProps> = ({
   user,
   matches,
+  cloudStatus,
   onClose,
   onUpdateNameAndFlag,
   onResetCareer,
@@ -180,12 +185,12 @@ export const ProfileCareerModal: React.FC<ProfileCareerModalProps> = ({
 }) => {
   const [name, setName] = useState(user.name);
   const [flag, setFlag] = useState(user.countryFlag);
-  const [newStartRating, setNewStartRating] = useState(800);
 
+  const userRating = user.rating ?? 400;
   const kFactor = getOfficialFideKFactor(
     user.ratedGamesPlayed,
     user.everReached2400,
-    user.rating
+    userRating
   );
 
   return (
@@ -245,11 +250,15 @@ export const ProfileCareerModal: React.FC<ProfileCareerModalProps> = ({
             <div className="grid grid-cols-3 gap-2 pt-2 text-center">
               <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <div className="text-[10px] text-slate-400 uppercase">Rating Atual</div>
-                <div className="font-game text-xl font-black text-amber-300">{user.rating}</div>
+                <div className="font-game text-xl font-black text-amber-300">
+                  {user.rating ?? '—'}
+                </div>
               </div>
               <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <div className="text-[10px] text-slate-400 uppercase">Pico FIDE</div>
-                <div className="font-game text-xl font-black text-emerald-300">{user.peakRating}</div>
+                <div className="font-game text-xl font-black text-emerald-300">
+                  {user.peakRating ?? '—'}
+                </div>
               </div>
               <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <div className="text-[10px] text-slate-400 uppercase">Fator K Oficial</div>
@@ -285,46 +294,52 @@ export const ProfileCareerModal: React.FC<ProfileCareerModalProps> = ({
               )}
             </div>
 
-            <div className="pt-3 border-t border-slate-800 space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-300">
+            <div className="pt-3 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
                 <span className="flex items-center gap-1.5 font-semibold">
-                  <Database className="w-3.5 h-3.5 text-sky-400" />
-                  Camada Repository pronta p/ Banco SQL
+                  {cloudStatus === 'connected' ? (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-300">Supabase PostgreSQL Conectado</span>
+                    </>
+                  ) : cloudStatus === 'error' ? (
+                    <>
+                      <CloudOff className="w-3.5 h-3.5 text-rose-400" />
+                      <span className="text-rose-300" title={getLastCloudError() ?? ''}>
+                        Erro no Supabase (usando local)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Database className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Modo Local (configure .env p/ Supabase)</span>
+                    </>
+                  )}
                 </span>
                 <button
                   onClick={onExportDatabase}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold cursor-pointer"
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold cursor-pointer shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Exportar JSON</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
-                <select
-                  value={newStartRating}
-                  onChange={(e) => setNewStartRating(Number(e.target.value))}
-                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
-                >
-                  <option value={600}>Reiniciar como Iniciante (600 FIDE)</option>
-                  <option value={800}>Reiniciar como Iniciante Avançado (800 FIDE)</option>
-                  <option value={1000}>Reiniciar com Pouca Experiência (1000 FIDE)</option>
-                  <option value={1350}>Reiniciar como Nível Médio (1350 FIDE)</option>
-                  <option value={1700}>Reiniciar como Bom Jogador (1700 FIDE)</option>
-                  <option value={2100}>Reiniciar como Muito Bom (2100 FIDE)</option>
-                </select>
-                <button
-                  onClick={() => {
-                    if (confirm('Reiniciar sua carreira com o novo rating inicial selecionado?')) {
-                      onResetCareer(newStartRating, name.trim() || 'Você');
-                    }
-                  }}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reiniciar</span>
-                </button>
-              </div>
+              <button
+                onClick={() => {
+                  if (
+                    confirm(
+                      'Reiniciar sua carreira? Seu rating será zerado e você fará novamente os 5 jogos amistosos de avaliação.'
+                    )
+                  ) {
+                    onResetCareer(name.trim() || 'Você', flag);
+                  }
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reiniciar e Refazer os 5 Amistosos de Avaliação</span>
+              </button>
             </div>
           </div>
         </div>

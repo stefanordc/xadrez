@@ -38,12 +38,14 @@ export const OpponentSelectLobby: React.FC<OpponentSelectLobbyProps> = ({
   onBack,
   onStartMatch,
 }) => {
+  const userRating = user.rating ?? 400;
+
   // No modo Aprendizado, pré-selecionamos automaticamente os rivais mais próximos do usuário!
   const closestOpponents = useMemo(() => {
     return [...aiPlayers]
-      .sort((a, b) => Math.abs(a.rating - user.rating) - Math.abs(b.rating - user.rating))
+      .sort((a, b) => Math.abs(a.rating - userRating) - Math.abs(b.rating - userRating))
       .slice(0, 6);
-  }, [aiPlayers, user.rating]);
+  }, [aiPlayers, userRating]);
 
   const [selectedTier, setSelectedTier] = useState<'all' | SkillTier>('all');
   const [search, setSearch] = useState('');
@@ -75,12 +77,12 @@ export const OpponentSelectLobby: React.FC<OpponentSelectLobbyProps> = ({
 
   const ratingPreview = useMemo(() => {
     return previewFideRatingOutcomes({
-      playerRating: user.rating,
+      playerRating: userRating,
       opponentRating: selectedAI.rating,
       ratedGamesPlayed: user.ratedGamesPlayed,
       everReached2400: user.everReached2400,
     });
-  }, [selectedAI.rating, user.everReached2400, user.ratedGamesPlayed, user.rating]);
+  }, [selectedAI.rating, user.everReached2400, user.ratedGamesPlayed, userRating]);
 
   const handleLaunch = () => {
     sfx.playMenuSelect();
@@ -260,7 +262,7 @@ export const OpponentSelectLobby: React.FC<OpponentSelectLobbyProps> = ({
                 <div className="mb-3 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>
-                    Estes são os <strong>6 jogadores mais próximos do seu rating atual ({user.rating})</strong> para garantir aprendizado máximo!
+                    Estes são os <strong>6 jogadores mais próximos do seu rating atual ({userRating})</strong> para garantir aprendizado máximo!
                   </span>
                 </div>
               )}
@@ -321,7 +323,7 @@ export const OpponentSelectLobby: React.FC<OpponentSelectLobbyProps> = ({
                     <div className="text-center flex-1">
                       <div className="text-2xl mb-1">{user.countryFlag}</div>
                       <div className="font-game font-bold text-white text-sm truncate">{user.name}</div>
-                      <div className="font-game text-amber-300 font-extrabold text-lg">{user.rating}</div>
+                      <div className="font-game text-amber-300 font-extrabold text-lg">{userRating}</div>
                     </div>
 
                     <div className="px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 font-game font-black text-amber-300 text-sm">

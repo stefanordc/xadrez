@@ -1,14 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
-import { getTierFromRating, TIER_METADATA } from '../services/fideRating';
+import { Cloud, CloudOff, Lock, Volume2, VolumeX } from 'lucide-react';
+import {
+  getTierFromRating,
+  PLACEMENT_GAMES_REQUIRED,
+  TIER_METADATA,
+} from '../services/fideRating';
 import { sfx } from '../services/soundEffects';
+import type { CloudSyncStatus } from '../services/supabaseSync';
 import type { ActiveTournament, AIPlayer, UserProfile } from '../types/game';
 
 interface MainMenuProps {
   user: UserProfile;
   aiPlayers: AIPlayer[];
   activeTournament: ActiveTournament | null;
+  cloudStatus: CloudSyncStatus;
   keyboardDisabled?: boolean;
+  onStartPlacement: () => void;
   onSelectVsAI: () => void;
   onSelectLearningMode: () => void;
   onSelectGuidedMode: () => void;
@@ -23,7 +30,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   user,
   aiPlayers,
   activeTournament,
+  cloudStatus,
   keyboardDisabled = false,
+  onStartPlacement,
   onSelectVsAI,
   onSelectLearningMode,
   onSelectGuidedMode,
@@ -36,53 +45,101 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const worldRank = 1 + aiPlayers.filter((ai) => ai.rating > user.rating).length;
-  const tierInfo = TIER_METADATA[getTierFromRating(user.rating)];
+  const isLocked = !user.isCalibrated;
+  const placementDone = user.placementGames.length;
+  const worldRank =
+    user.isCalibrated && user.rating !== null
+      ? 1 + aiPlayers.filter((ai) => ai.rating > user.rating!).length
+      : null;
+  const tierInfo =
+    user.isCalibrated && user.rating !== null
+      ? TIER_METADATA[getTierFromRating(user.rating)]
+      : null;
 
-  const menuItems = [
+  const menuItems: Array<{
+    id: string;
+    label: string;
+    hint: string;
+    badge?: string;
+    locked?: boolean;
+    action: () => void;
+  }> = [
+    ...(isLocked
+      ? [
+          {
+            id: 'placement',
+            label: `Avaliação Inicial (${placementDone}/${PLACEMENT_GAMES_REQUIRED})`,
+            hint: `Jogue 5 amistosos progressivos (do nível mais fraco ao mais forte) para definir seu Rating FIDE e desbloquear todos os modos.`,
+            badge: 'OBRIGATÓRIO',
+            locked: false,
+            action: onStartPlacement,
+          },
+        ]
+      : []),
     {
       id: 'vs_ai',
       label: 'Contra a Máquina',
-      hint: 'Partida direta contra qualquer um dos 99 jogadores (Iniciantes, Médios, Mestres e GMs).',
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos de avaliação para liberar.`
+        : 'Partida direta contra qualquer um dos 99 jogadores (Iniciantes, Médios, Mestres e GMs).',
+      locked: isLocked,
       action: onSelectVsAI,
     },
     {
       id: 'learning',
       label: 'Modo Aprendizado',
-      hint: 'Jogue contra rivais do seu nível exato e receba a Revisão Completa estilo Chess.com ao final.',
+      hint: isLocked
+        ? `Bloqueado — precisamos definir seu nível antes de emparelhar rivais equivalentes.`
+        : 'Jogue contra rivais do seu nível exato e receba a Revisão Completa estilo Chess.com ao final.',
+      locked: isLocked,
       action: onSelectLearningMode,
     },
     {
       id: 'guided',
       label: 'Partida Guiada',
-      hint: 'Treinador ao vivo dá nota de 1 a 10 após cada jogada sua e mostra qual lance seria melhor.',
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos de avaliação para liberar.`
+        : 'Treinador ao vivo dá nota de 1 a 10 após cada jogada sua e mostra qual lance seria melhor.',
+      locked: isLocked,
       action: onSelectGuidedMode,
     },
     {
       id: 'tournaments',
       label: activeTournament ? 'Continuar Campeonato' : 'Campeonatos Oficiais',
-      hint: activeTournament
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos de avaliação para liberar.`
+        : activeTournament
         ? `Em andamento: ${activeTournament.template.realName} (Rodada ${activeTournament.currentRound}).`
         : 'Competições reais FIDE para todos os níveis com regras profissionais (Com ou Sem Tempo).',
-      badge: activeTournament ? 'ATIVO' : undefined,
+      badge: !isLocked && activeTournament ? 'ATIVO' : undefined,
+      locked: isLocked,
       action: onSelectTournaments,
     },
     {
       id: 'two_players',
       label: 'Dois Jogadores',
-      hint: 'Duelo presencial para 2 jogadores na mesma tela com ou sem relógio oficial.',
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos de avaliação para liberar.`
+        : 'Duelo presencial para 2 jogadores na mesma tela com ou sem relógio oficial.',
+      locked: isLocked,
       action: onSelectTwoPlayers,
     },
     {
       id: 'leaderboards',
       label: 'Ranking Mundial',
-      hint: `Confira a lista oficial dos 100 Enxadristas. Sua posição atual: #${worldRank} de 100.`,
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos para entrar no Top 100.`
+        : `Confira a lista oficial dos 100 Enxadristas. Sua posição atual: #${worldRank} de 100.`,
+      locked: isLocked,
       action: onOpenRanking,
     },
     {
       id: 'profile',
       label: 'Perfil & Carreira',
-      hint: `Carteira FIDE, histórico de partidas com revisão, troféus (${user.trophies.length}) e exportação de dados.`,
+      hint: isLocked
+        ? `Bloqueado — conclua os ${PLACEMENT_GAMES_REQUIRED} amistosos de avaliação para liberar.`
+        : `Carteira FIDE, histórico de partidas com revisão, troféus (${user.trophies.length}) e exportação de dados.`,
+      locked: isLocked,
       action: onOpenProfile,
     },
   ];
@@ -105,16 +162,21 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
       if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();
+        if (isLocked) return;
         sfx.playMenuHover();
         setSelectedIndex((prev) => (prev + 1) % menuItems.length);
       } else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
+        if (isLocked) return;
         sfx.playMenuHover();
         setSelectedIndex((prev) => (prev - 1 + menuItems.length) % menuItems.length);
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        sfx.playMenuSelect();
-        menuItems[selectedIndex]?.action();
+        const item = isLocked ? menuItems[0] : menuItems[selectedIndex];
+        if (item && !item.locked) {
+          sfx.playMenuSelect();
+          item.action();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -252,22 +314,59 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       <header className="relative z-10 w-full px-5 pt-4 flex items-center justify-between">
         {/* Indicador de Rating FIDE e Troféus */}
         <div className="hidden sm:flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-slate-950/65 backdrop-blur-md border border-cyan-400/20 text-xs text-slate-300 shadow-lg">
-          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-          <span>
-            Rating FIDE: <strong className="text-white">{user.rating}</strong>
-          </span>
+          <span
+            className={`w-2 h-2 rounded-full animate-pulse ${
+              isLocked ? 'bg-amber-400' : 'bg-cyan-400'
+            }`}
+          />
+          {isLocked ? (
+            <span>
+              Rating: <strong className="text-amber-300">Em avaliação ({placementDone}/{PLACEMENT_GAMES_REQUIRED})</strong>
+            </span>
+          ) : (
+            <span>
+              Rating FIDE: <strong className="text-white">{user.rating}</strong>
+            </span>
+          )}
           <span className="text-slate-600">|</span>
           <span className="text-amber-300 font-semibold">🏆 {user.trophies.length}</span>
+          <span className="text-slate-600">|</span>
+          <span
+            title={
+              cloudStatus === 'connected'
+                ? 'Sincronizado com Supabase PostgreSQL'
+                : 'Salvando localmente (configure .env para ativar Supabase)'
+            }
+            className="flex items-center gap-1 text-[11px] text-slate-400"
+          >
+            {cloudStatus === 'connected' ? (
+              <>
+                <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-300">Nuvem</span>
+              </>
+            ) : (
+              <>
+                <CloudOff className="w-3.5 h-3.5 text-slate-500" />
+                <span>Local</span>
+              </>
+            )}
+          </span>
         </div>
 
         {/* PSN Player Card Compacto */}
         <div className="ml-auto flex items-center gap-2">
           <button
+            disabled={isLocked}
             onClick={() => {
+              if (isLocked) return;
               sfx.playMenuSelect();
               onOpenProfile();
             }}
-            className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-slate-950/70 hover:bg-slate-900/90 backdrop-blur-md border border-slate-700/80 hover:border-cyan-400/60 transition cursor-pointer shadow-lg"
+            className={`flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-slate-950/70 backdrop-blur-md border border-slate-700/80 transition shadow-lg ${
+              isLocked
+                ? 'opacity-70 cursor-not-allowed'
+                : 'hover:bg-slate-900/90 hover:border-cyan-400/60 cursor-pointer'
+            }`}
           >
             <span className="text-base">{user.countryFlag}</span>
             {user.title !== 'NONE' && (
@@ -276,9 +375,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </span>
             )}
             <span className="font-game font-bold text-xs sm:text-sm text-white">{user.name}</span>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 font-bold">
-              {tierInfo.label}
-            </span>
+            {tierInfo ? (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 font-bold">
+                {tierInfo.label}
+              </span>
+            ) : (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30 font-bold">
+                Sem Nível
+              </span>
+            )}
           </button>
 
           <button
@@ -323,44 +428,54 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             {/* Sub-barra sutil no topo da caixa */}
             <div className="text-center pb-3 mb-3 border-b border-cyan-400/15">
               <span className="font-game text-[11px] uppercase tracking-[0.25em] text-cyan-300/80 font-bold">
-                Selecione o Modo
+                {isLocked
+                  ? `Complete ${PLACEMENT_GAMES_REQUIRED - placementDone} amistoso(s) para liberar`
+                  : 'Selecione o Modo'}
               </span>
             </div>
 
             {/* Botões Horizontais Centralizados Estilo Console */}
             <div className="flex flex-col gap-2">
               {menuItems.map((item, index) => {
-                const isFocused = selectedIndex === index;
+                const isFocused = !item.locked && (isLocked ? index === 0 : selectedIndex === index);
                 return (
                   <button
                     key={item.id}
+                    disabled={item.locked}
                     onMouseEnter={() => {
-                      if (selectedIndex !== index) {
+                      if (!item.locked && selectedIndex !== index) {
                         sfx.playMenuHover();
                         setSelectedIndex(index);
                       }
                     }}
                     onClick={() => {
+                      if (item.locked) return;
                       sfx.playMenuSelect();
                       item.action();
                     }}
-                    className={`group relative w-full py-2.5 px-4 rounded-xl font-game text-sm sm:text-base font-bold tracking-wider transition-all duration-150 cursor-pointer flex items-center justify-center overflow-hidden ${
-                      isFocused
-                        ? 'bg-gradient-to-r from-cyan-950/90 via-sky-800/75 to-cyan-950/90 text-white border border-cyan-300/90 shadow-[0_0_22px_rgba(56,189,248,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] scale-[1.025]'
-                        : 'bg-gradient-to-b from-[#182232]/90 to-[#0d1420]/95 text-slate-300 border border-slate-700/70 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                    className={`group relative w-full py-2.5 px-4 rounded-xl font-game text-sm sm:text-base font-bold tracking-wider transition-all duration-150 flex items-center justify-center overflow-hidden ${
+                      item.locked
+                        ? 'bg-slate-950/60 text-slate-500 border border-slate-800/70 opacity-55 cursor-not-allowed'
+                        : isFocused
+                        ? 'bg-gradient-to-r from-cyan-950/90 via-sky-800/75 to-cyan-950/90 text-white border border-cyan-300/90 shadow-[0_0_22px_rgba(56,189,248,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] scale-[1.025] cursor-pointer'
+                        : 'bg-gradient-to-b from-[#182232]/90 to-[#0d1420]/95 text-slate-300 border border-slate-700/70 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] cursor-pointer'
                     }`}
                   >
                     {/* Reflexo superior glossy estilo barra de videogame */}
                     <span className="pointer-events-none absolute inset-x-2 top-0 h-[42%] rounded-t-lg bg-gradient-to-b from-white/12 to-transparent" />
 
-                    {/* Indicadores laterais PS5 quando focado */}
-                    {isFocused && (
-                      <span className="absolute left-3 text-cyan-300 text-xs animate-pulse">▶</span>
+                    {/* Indicadores laterais PS5 quando focado ou cadeado quando bloqueado */}
+                    {item.locked ? (
+                      <Lock className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
+                    ) : (
+                      isFocused && (
+                        <span className="absolute left-3 text-cyan-300 text-xs animate-pulse">▶</span>
+                      )
                     )}
 
                     <span className="relative z-10">{item.label}</span>
 
-                    {item.badge && (
+                    {item.badge && !item.locked && (
                       <span
                         className={`absolute right-2.5 text-[9px] px-1.5 py-0.5 rounded font-extrabold tracking-normal ${
                           isFocused
@@ -402,22 +517,28 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             <span>Navegar</span>
           </span>
           <button
-            onClick={onOpenRanking}
-            className="flex items-center gap-1.5 hover:text-cyan-300 transition cursor-pointer"
+            disabled={isLocked}
+            onClick={() => !isLocked && onOpenRanking()}
+            className={`flex items-center gap-1.5 transition ${
+              isLocked ? 'opacity-45 cursor-not-allowed' : 'hover:text-cyan-300 cursor-pointer'
+            }`}
           >
             <kbd className="w-5 h-5 rounded-full bg-pink-500/20 border border-pink-400 text-pink-300 font-bold flex items-center justify-center text-[10px]">
               □
             </kbd>
-            <span>Top 100 (#{worldRank})</span>
+            <span>{isLocked ? 'Top 100 (Bloqueado)' : `Top 100 (#${worldRank})`}</span>
           </button>
           <button
-            onClick={onOpenProfile}
-            className="flex items-center gap-1.5 hover:text-amber-300 transition cursor-pointer"
+            disabled={isLocked}
+            onClick={() => !isLocked && onOpenProfile()}
+            className={`flex items-center gap-1.5 transition ${
+              isLocked ? 'opacity-45 cursor-not-allowed' : 'hover:text-amber-300 cursor-pointer'
+            }`}
           >
             <kbd className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-400 text-emerald-300 font-bold flex items-center justify-center text-[10px]">
               △
             </kbd>
-            <span>Carreira & Troféus ({user.trophies.length})</span>
+            <span>{isLocked ? 'Carreira (Bloqueado)' : `Carreira & Troféus (${user.trophies.length})`}</span>
           </button>
         </div>
       </footer>

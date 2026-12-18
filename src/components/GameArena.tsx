@@ -34,6 +34,7 @@ interface GameArenaProps {
   secondPlayerName?: string;
   autoRotate2P?: boolean;
   tournamentHeaderLabel?: string;
+  placementHeaderLabel?: string;
   onMatchFinished: (record: MatchRecord, openReviewImmediately: boolean) => void;
   onAbortToMenu: () => void;
 }
@@ -70,6 +71,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   secondPlayerName = 'Jogador 2',
   autoRotate2P = false,
   tournamentHeaderLabel,
+  placementHeaderLabel,
   onMatchFinished,
   onAbortToMenu,
 }) => {
@@ -105,10 +107,18 @@ export const GameArena: React.FC<GameArenaProps> = ({
       ? user.name
       : `${opponent?.title && opponent.title !== 'NONE' ? `${opponent.title} ` : ''}${opponent?.name ?? 'IA'}`;
 
-  const whiteRating =
-    mode === 'two_players' ? user.rating : playerColor === 'w' ? user.rating : opponent?.rating ?? 1200;
-  const blackRating =
-    mode === 'two_players' ? user.rating : playerColor === 'b' ? user.rating : opponent?.rating ?? 1200;
+  const whiteRating: number | null =
+    mode === 'two_players'
+      ? user.rating
+      : playerColor === 'w'
+      ? user.rating
+      : opponent?.rating ?? 1200;
+  const blackRating: number | null =
+    mode === 'two_players'
+      ? user.rating
+      : playerColor === 'b'
+      ? user.rating
+      : opponent?.rating ?? 1200;
 
   const finalizeGame = useCallback(
     (result: '1-0' | '0-1' | '1/2-1/2', reason: string, movesSnapshot: AnalyzedMove[]) => {
@@ -387,7 +397,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="font-game font-bold text-sm text-white truncate">{name}</span>
-              <span className="text-xs text-amber-300 font-bold">({rating})</span>
+              <span className="text-xs text-amber-300 font-bold">
+                ({rating !== null ? rating : 'Em avaliação'})
+              </span>
               {isAI && aiThinking && (
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 animate-pulse">
                   Calculando...
@@ -448,6 +460,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
           <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs font-game font-bold text-amber-300 uppercase tracking-wider">
             {tournamentHeaderLabel
               ? `🏆 ${tournamentHeaderLabel}`
+              : mode === 'placement'
+              ? `📋 ${placementHeaderLabel ?? 'Avaliação Inicial • Amistoso'}`
               : mode === 'learning'
               ? '🎓 Modo Aprendizado (Revisão Chess.com ao final)'
               : mode === 'guided'
@@ -751,7 +765,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 onClick={() => onMatchFinished(finishedRecord, false)}
                 className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-game font-bold text-sm uppercase tracking-wider cursor-pointer transition"
               >
-                {mode === 'tournament' ? 'Voltar à Tabela do Campeonato' : 'Concluir e Voltar'}
+                {mode === 'tournament'
+                  ? 'Voltar à Tabela do Campeonato'
+                  : mode === 'placement'
+                  ? 'Concluir e Avançar Avaliação'
+                  : 'Concluir e Voltar'}
               </button>
             </div>
           </div>

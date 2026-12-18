@@ -259,6 +259,7 @@ function pickTournamentField(
   allAIs: AIPlayer[]
 ): TournamentParticipant[] {
   const neededAIs = template.totalParticipants - 1;
+  const userRating = user.rating ?? 400;
   let pool: AIPlayer[];
 
   if (template.id === 'fide_candidates') {
@@ -267,12 +268,12 @@ function pickTournamentField(
   } else if (template.id === 'fide_world_cup') {
     // Chave competitiva próxima ao nível do usuário (+ desafios ligeiramente acima)
     pool = [...allAIs]
-      .sort((a, b) => Math.abs(a.rating - (user.rating + 45)) - Math.abs(b.rating - (user.rating + 45)))
+      .sort((a, b) => Math.abs(a.rating - (userRating + 45)) - Math.abs(b.rating - (userRating + 45)))
       .slice(0, neededAIs);
   } else if (template.maxRating >= 9000) {
     // Aberto geral: mistura equilibrada próxima ao jogador e representantes das faixas superiores
     pool = [...allAIs]
-      .sort((a, b) => Math.abs(a.rating - (user.rating + 60)) - Math.abs(b.rating - (user.rating + 60)))
+      .sort((a, b) => Math.abs(a.rating - (userRating + 60)) - Math.abs(b.rating - (userRating + 60)))
       .slice(0, neededAIs);
   } else {
     const inRange = allAIs.filter(
@@ -296,7 +297,7 @@ function pickTournamentField(
     name: user.name,
     countryFlag: user.countryFlag,
     title: user.title,
-    rating: user.rating,
+    rating: userRating,
     points: 0,
     wins: 0,
     draws: 0,

@@ -30,6 +30,7 @@ export const TournamentHub: React.FC<TournamentHubProps> = ({
   onAbandonTournament,
   onPlayTournamentPairing,
 }) => {
+  const userRating = user.rating ?? 400;
   const [selectedTemplate, setSelectedTemplate] = useState<TournamentTemplate | null>(null);
   const [withTime, setWithTime] = useState<boolean>(true);
   const [viewingRound, setViewingRound] = useState<number>(
@@ -317,7 +318,7 @@ export const TournamentHub: React.FC<TournamentHubProps> = ({
               CIRCUITO MUNDIAL DE CAMPEONATOS OFICIAIS
             </h2>
             <p className="text-xs sm:text-sm text-slate-400">
-              Competições reais com regulamento profissional FIDE para todos os níveis • Seu Rating: {user.rating}
+              Competições reais com regulamento profissional FIDE para todos os níveis • Seu Rating: {userRating}
             </p>
           </div>
         </div>
@@ -326,7 +327,7 @@ export const TournamentHub: React.FC<TournamentHubProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {OFFICIAL_TOURNAMENTS.map((t) => {
             const isRecommendedForUser =
-              user.rating >= t.minRating - 80 && user.rating <= t.maxRating + 80;
+              userRating >= t.minRating - 80 && userRating <= t.maxRating + 80;
 
             return (
               <div
