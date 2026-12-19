@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Chess, type PieceSymbol, type Square } from 'chess.js';
 import {
   AlertTriangle,
@@ -290,6 +290,27 @@ export const PostGameReview: React.FC<PostGameReviewProps> = ({
     reviewableSteps.length > 0 &&
     stepIndex < reviewableSteps[reviewableSteps.length - 1];
 
+  // Atalhos de teclado (← / → / Home / End) para navegar sem mover o mouse
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        goFirst();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        goLast();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   // Contagem de classificações
   const counts = useMemo(() => {
     const empty = (): Record<MoveClassification, number> => ({
@@ -475,26 +496,26 @@ export const PostGameReview: React.FC<PostGameReviewProps> = ({
             evalWhiteCp={currentMove ? currentMove.evalAfterCp : 20}
           />
 
-          {/* Barra de Navegação */}
+          {/* Barra de Navegação com posições fixas dos botões */}
           <div className="w-full max-w-[565px] bg-slate-900/95 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 onClick={goFirst}
                 disabled={!canGoPrev}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
-                title="Início"
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer shrink-0"
+                title="Início (Home)"
               >
                 <ChevronFirst className="w-4 h-4" />
               </button>
               <button
                 onClick={goPrev}
                 disabled={!canGoPrev}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
-                title="Lance Anterior"
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer shrink-0"
+                title="Lance Anterior (←)"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <span className="px-3 text-xs font-game font-bold text-amber-300">
+              <span className="w-36 px-2 text-center text-xs font-game font-bold text-amber-300 tabular-nums truncate shrink-0">
                 {stepIndex === 0
                   ? 'Posição Inicial'
                   : `Lance ${currentMove?.moveNumber}${currentMove?.color === 'w' ? '.' : '...'} ${currentMove?.san}`}
@@ -502,16 +523,16 @@ export const PostGameReview: React.FC<PostGameReviewProps> = ({
               <button
                 onClick={goNext}
                 disabled={!canGoNext}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
-                title="Próximo Lance"
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer shrink-0"
+                title="Próximo Lance (→)"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
               <button
                 onClick={goLast}
                 disabled={!canGoNext}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer"
-                title="Último Lance"
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 cursor-pointer shrink-0"
+                title="Último Lance (End)"
               >
                 <ChevronLast className="w-4 h-4" />
               </button>
