@@ -125,6 +125,18 @@ class HybridDatabaseRepository implements IDatabaseRepository {
       if (raw) {
         const parsed = JSON.parse(raw) as AIPlayer[];
         if (Array.isArray(parsed) && parsed.length === 99) {
+          // Migrar faixa iniciante antiga (450) para nova escala desde 250 para testes realmente progressivos
+          if (parsed[0]?.initialRating === 450) {
+            const refreshed = parsed.map((p, idx) => {
+              const seed = INITIAL_99_AI_PLAYERS[idx];
+              if (seed && seed.tier === 'iniciante' && p.rating === p.initialRating) {
+                return { ...p, rating: seed.rating, initialRating: seed.rating, bio: seed.bio };
+              }
+              return p;
+            });
+            localStorage.setItem(KEYS.AI_ROSTER, JSON.stringify(refreshed));
+            return refreshed;
+          }
           return parsed;
         }
       }

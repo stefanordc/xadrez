@@ -9,8 +9,10 @@ import {
   RotateCcw,
   Sparkles,
   Trophy,
+  Undo2,
 } from 'lucide-react';
-import { analyzeExecutedMove, chooseAIMove, computeAverageAccuracy } from '../engine/chessEngine';
+import { computeAverageAccuracy } from '../engine/chessEngine';
+import { engineClient } from '../engine/engineClient';
 import { detectOpeningForHistory } from '../engine/openings';
 import { sfx } from '../services/soundEffects';
 import type {
@@ -39,6 +41,19 @@ interface GameArenaProps {
   onAbortToMenu: () => void;
 }
 
+interface RawMoveEntry {
+  seq: number;
+  ply: number;
+  moveNumber: number;
+  color: 'w' | 'b';
+  san: string;
+  from: string;
+  to: string;
+  promotion?: string;
+  fenBefore: string;
+  fenAfter: string;
+}
+
 function formatClock(seconds: number): string {
   const safe = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(safe / 60);
@@ -46,7 +61,6 @@ function formatClock(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-// Helper simples para renderizar negrito markdown (**texto**) nas falas do treinador
 export function renderCoachMarkdown(text: string): React.ReactNode {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
@@ -77,9 +91,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
 }) => {
   const chessRef = useRef(new Chess());
   const [fen, setFen] = useState(chessRef.current.fen());
-  const [analyzedMoves, setAnalyzedMoves] = useState<AnalyzedMove[]>([]);
+
+  // Registro instantâneo (0ms) dos lances + mapa assíncrono das análises vindas do Web Worker
+  const [moveLog, setMoveLog] = useState<RawMoveEntry[]>([]);
+  const moveLogRef = useRef<RawMoveEntry[]>([]);
+  const [analysisBySeq, setAnalysisBySeq] = useState<Record<number, AnalyzedMove>>({});
+  const analysisBySeqRef = useRef<Record<number, AnalyzedMove>>({});
+  const pendingAnalysisRef = useRef<Map<number, Promise<AnalyzedMove>>>(new Map());
+
+  const seqCounterRef = useRef(1);
+  const turnTokenRef = useRef(1); // Incrementado em todo lance ou Undo para invalidar respostas antigas da IA
+
   const [manualFlip, setManualFlip] = useState(false);
   const [aiThinking, setAiThinking] = useState(false);
+  const [guidedAnalyzing, setGuidedAnalyzing] = useState(false);
 
   // Relógios (em segundos)
   const isTimed = timeControl.initialSeconds > 0;
@@ -88,9 +113,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   // Estado final da partida
   const [finishedRecord, setFinishedRecord] = useState<MatchRecord | null>(null);
+  const [finalizing, setFinalizing] = useState(false);
   const finalizedRef = useRef(false);
 
-  // Último feedback da Partida Guiada (sempre referente à última jogada do usuário)
+  // Último feedback da Partida Guiada
   const [guidedFeedback, setGuidedFeedback] = useState<AnalyzedMove | null>(null);
 
   const whiteName =
@@ -121,9 +147,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
       : opponent?.rating ?? 1200;
 
   const finalizeGame = useCallback(
-    (result: '1-0' | '0-1' | '1/2-1/2', reason: string, movesSnapshot: AnalyzedMove[]) => {
+    async (result: '1-0' | '0-1' | '1/2-1/2', reason: string) => {
       if (finalizedRef.current) return;
       finalizedRef.current = true;
+      turnTokenRef.current += 1;
+      setAiThinking(false);
+      setFinalizing(true);
 
       if (mode === 'two_players') {
         sfx.playVictory();
@@ -136,6 +165,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
         else sfx.playMenuSelect();
       }
 
+      // Aguardar análises pendentes dos lances atuais no Web Worker (costuma levar < 150ms)
+      const currentLog = [...moveLogRef.current];
+      const activePromises = currentLog
+        .map((entry) => pendingAnalysisRef.current.get(entry.seq))
+        .filter((p): p is Promise<AnalyzedMove> => Boolean(p));
+
+      if (activePromises.length > 0) {
+        await Promise.allSettled(activePromises);
+      }
+
+      const analyzedSnapshot: AnalyzedMove[] = currentLog
+        .map((entry) => analysisBySeqRef.current[entry.seq])
+        .filter((m): m is AnalyzedMove => Boolean(m));
+
       const record: MatchRecord = {
         id: `match_${Date.now()}`,
         playedAt: new Date().toISOString(),
@@ -145,49 +188,52 @@ export const GameArena: React.FC<GameArenaProps> = ({
         blackName,
         whiteRatingBefore: whiteRating,
         blackRatingBefore: blackRating,
-        playerRatingDelta: null, // Calculado e persistido pelo App controller se rated
+        playerRatingDelta: null,
         kFactorUsed: null,
         result,
         terminationReason: reason,
         timeControlLabel: timeControl.name,
         pgn: chessRef.current.pgn(),
-        moves: movesSnapshot,
-        whiteAccuracy: computeAverageAccuracy(movesSnapshot, 'w'),
-        blackAccuracy: computeAverageAccuracy(movesSnapshot, 'b'),
+        moves: analyzedSnapshot,
+        whiteAccuracy: computeAverageAccuracy(analyzedSnapshot, 'w'),
+        blackAccuracy: computeAverageAccuracy(analyzedSnapshot, 'b'),
       };
 
+      setFinalizing(false);
       setFinishedRecord(record);
     },
     [blackName, blackRating, mode, playerColor, timeControl.name, whiteName, whiteRating]
   );
 
-  // Checar condições oficiais FIDE de fim de jogo após qualquer lance
-  const checkNaturalGameOver = useCallback(
-    (movesSnapshot: AnalyzedMove[]) => {
-      const g = chessRef.current;
-      if (!g.isGameOver()) return false;
+  const checkNaturalGameOver = useCallback(() => {
+    const g = chessRef.current;
+    if (!g.isGameOver()) return false;
 
-      if (g.isCheckmate()) {
-        const winnerResult = g.turn() === 'w' ? '0-1' : '1-0';
-        finalizeGame(winnerResult, 'Xeque-Mate', movesSnapshot);
-      } else if (g.isStalemate()) {
-        finalizeGame('1/2-1/2', 'Empate por Afogamento (rei sem lances legais e sem xeque)', movesSnapshot);
-      } else if (g.isThreefoldRepetition()) {
-        finalizeGame('1/2-1/2', 'Empate por Repetição Tripla de Posição (Regra Oficial FIDE)', movesSnapshot);
-      } else if (g.isInsufficientMaterial()) {
-        finalizeGame('1/2-1/2', 'Empate por Material Insuficiente para Mate', movesSnapshot);
-      } else {
-        finalizeGame('1/2-1/2', 'Empate pela Regra Oficial dos 50 Lances', movesSnapshot);
-      }
-      return true;
-    },
-    [finalizeGame]
-  );
+    if (g.isCheckmate()) {
+      const winnerResult = g.turn() === 'w' ? '0-1' : '1-0';
+      void finalizeGame(winnerResult, 'Xeque-Mate');
+    } else if (g.isStalemate()) {
+      void finalizeGame(
+        '1/2-1/2',
+        'Empate por Afogamento (rei sem lances legais e sem xeque)'
+      );
+    } else if (g.isThreefoldRepetition()) {
+      void finalizeGame(
+        '1/2-1/2',
+        'Empate por Repetição Tripla de Posição (Regra Oficial FIDE)'
+      );
+    } else if (g.isInsufficientMaterial()) {
+      void finalizeGame('1/2-1/2', 'Empate por Material Insuficiente para Mate');
+    } else {
+      void finalizeGame('1/2-1/2', 'Empate pela Regra Oficial dos 50 Lances');
+    }
+    return true;
+  }, [finalizeGame]);
 
   // Relógio Oficial Fischer
   useEffect(() => {
-    if (!isTimed || finishedRecord) return;
-    if (analyzedMoves.length === 0) return; // Relógio começa após o 1º lance
+    if (!isTimed || finishedRecord || finalizing) return;
+    if (moveLog.length === 0) return;
 
     const interval = setInterval(() => {
       const turn = chessRef.current.turn();
@@ -195,7 +241,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         setWhiteTime((prev) => {
           if (prev <= 0.2) {
             clearInterval(interval);
-            finalizeGame('0-1', 'Queda de Seta (Tempo das Brancas esgotado)', analyzedMoves);
+            void finalizeGame('0-1', 'Queda de Seta (Tempo das Brancas esgotado)');
             return 0;
           }
           return prev - 0.2;
@@ -204,7 +250,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         setBlackTime((prev) => {
           if (prev <= 0.2) {
             clearInterval(interval);
-            finalizeGame('1-0', 'Queda de Seta (Tempo das Pretas esgotado)', analyzedMoves);
+            void finalizeGame('1-0', 'Queda de Seta (Tempo das Pretas esgotado)');
             return 0;
           }
           return prev - 0.2;
@@ -213,9 +259,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
     }, 200);
 
     return () => clearInterval(interval);
-  }, [analyzedMoves, finalizeGame, finishedRecord, isTimed]);
+  }, [finalizeGame, finalizing, finishedRecord, isTimed, moveLog.length]);
 
-  // Executa um lance (humano ou IA), aplica incremento Fischer e roda o analisador didático
+  // Execução INSTANTÂNEA (0ms) de um lance + análise assíncrona no Web Worker!
   const executeMoveInternal = useCallback(
     (moveInput: { from: string; to: string; promotion?: PieceSymbol }): boolean => {
       if (finalizedRef.current) return false;
@@ -234,7 +280,31 @@ export const GameArena: React.FC<GameArenaProps> = ({
       }
       if (!executed) return false;
 
-      // Sons de tabuleiro
+      // 1. Atualização imediata do tabuleiro e som (ZERO bloqueio da thread principal!)
+      turnTokenRef.current += 1;
+      const seq = seqCounterRef.current++;
+      const fenAfter = g.fen();
+      const historySan = g.history();
+      const ply = historySan.length;
+
+      const entry: RawMoveEntry = {
+        seq,
+        ply,
+        moveNumber: Math.ceil(ply / 2),
+        color: executed.color,
+        san: executed.san,
+        from: executed.from,
+        to: executed.to,
+        promotion: executed.promotion,
+        fenBefore,
+        fenAfter,
+      };
+
+      const nextLog = [...moveLogRef.current, entry];
+      moveLogRef.current = nextLog;
+      setMoveLog(nextLog);
+      setFen(fenAfter);
+
       if (g.inCheck()) sfx.playCheck();
       else if (executed.captured) sfx.playCapture();
       else sfx.playMove();
@@ -248,87 +318,155 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
       }
 
-      const historySan = g.history();
-      const ply = historySan.length;
-      const analyzed = analyzeExecutedMove({
+      // 2. Disparar análise didática em paralelo no Web Worker (sem travar o movimento da peça!)
+      const isGuidedUserMove = mode === 'guided' && executed.color === playerColor;
+      if (isGuidedUserMove) setGuidedAnalyzing(true);
+
+      const analysisPromise = engineClient.analyzeMoveAsync({
         fenBefore,
         playedMove: executed,
         historySanUpToMove: historySan,
         ply,
       });
+      pendingAnalysisRef.current.set(seq, analysisPromise);
 
-      const nextMoves = [...analyzedMoves, analyzed];
-      setAnalyzedMoves(nextMoves);
-      setFen(g.fen());
+      analysisPromise.then((analyzed) => {
+        pendingAnalysisRef.current.delete(seq);
+        // Ignorar se o lance foi desfeito via Voltar Jogada
+        if (!moveLogRef.current.some((m) => m.seq === seq)) return;
 
-      // Na Partida Guiada, sempre que o USUÁRIO jogar, atualizamos o painel de Nota 1–10!
-      if (mode === 'guided' && executed.color === playerColor) {
-        setGuidedFeedback(analyzed);
-        if (analyzed.score1To10 >= 8) sfx.playCoachGood();
-        else if (analyzed.score1To10 <= 6) sfx.playCoachWarn();
-      }
+        analysisBySeqRef.current = { ...analysisBySeqRef.current, [seq]: analyzed };
+        setAnalysisBySeq((prev) => ({ ...prev, [seq]: analyzed }));
 
-      checkNaturalGameOver(nextMoves);
+        if (isGuidedUserMove) {
+          setGuidedAnalyzing(false);
+          // Só exibe se ainda for o último lance do usuário
+          const lastUserEntry = [...moveLogRef.current]
+            .reverse()
+            .find((m) => m.color === playerColor);
+          if (lastUserEntry?.seq === seq) {
+            setGuidedFeedback(analyzed);
+            if (analyzed.score1To10 >= 8) sfx.playCoachGood();
+            else if (analyzed.score1To10 <= 6) sfx.playCoachWarn();
+          }
+        }
+      });
+
+      checkNaturalGameOver();
       return true;
     },
-    [analyzedMoves, checkNaturalGameOver, isTimed, mode, playerColor, timeControl.incrementSeconds]
+    [checkNaturalGameOver, isTimed, mode, playerColor, timeControl.incrementSeconds]
   );
 
-  // Turno automático da IA
+  // Turno assíncrono da IA no Web Worker (não trava a UI nem animações!)
   useEffect(() => {
-    if (mode === 'two_players' || !opponent || finishedRecord) return;
+    if (mode === 'two_players' || !opponent || finishedRecord || finalizing) return;
     const g = chessRef.current;
     if (g.isGameOver() || g.turn() === playerColor) return;
 
+    const myToken = turnTokenRef.current;
     setAiThinking(true);
-    const delayMs = 380 + Math.floor(Math.random() * 280);
-    const timer = setTimeout(() => {
-      if (finalizedRef.current) return;
-      const aiMove = chooseAIMove({
+
+    const minHumanDelay = opponent.rating < 900 ? 220 : 280;
+    const startedAt = performance.now();
+    let cancelled = false;
+
+    engineClient
+      .chooseAIMoveAsync({
         fen: g.fen(),
         historySan: g.history(),
         aiRating: opponent.rating,
         aiStyle: opponent.style,
+      })
+      .then((aiMove) => {
+        if (cancelled || finalizedRef.current || turnTokenRef.current !== myToken) return;
+        const elapsed = performance.now() - startedAt;
+        const waitMore = Math.max(0, minHumanDelay - elapsed);
+
+        setTimeout(() => {
+          if (cancelled || finalizedRef.current || turnTokenRef.current !== myToken) return;
+          setAiThinking(false);
+          if (aiMove) {
+            executeMoveInternal(aiMove);
+          }
+        }, waitMore);
       });
-      setAiThinking(false);
-      if (aiMove) {
-        executeMoveInternal({
-          from: aiMove.from,
-          to: aiMove.to,
-          promotion: aiMove.promotion,
-        });
-      }
-    }, delayMs);
 
-    return () => clearTimeout(timer);
-  }, [executeMoveInternal, fen, finishedRecord, mode, opponent, playerColor]);
+    return () => {
+      cancelled = true;
+    };
+  }, [executeMoveInternal, fen, finalizing, finishedRecord, mode, opponent, playerColor]);
 
-  // Botão especial da Partida Guiada: Voltar e tentar o Melhor Lance sugerido!
-  const handleGuidedRetryMove = () => {
-    if (mode !== 'guided' || finishedRecord || aiThinking) return;
+  // VOLTAR JOGADA (Undo) — disponível em todos os modos!
+  const canUndo = useMemo(() => {
+    if (finishedRecord || finalizing) return false;
+    if (moveLog.length === 0) return false;
+    if (mode === 'two_players') return true;
+    // Contra a IA: só precisa existir ao menos 1 lance do jogador humano no histórico
+    return moveLog.some((m) => m.color === playerColor);
+  }, [finalizing, finishedRecord, mode, moveLog, playerColor]);
+
+  const handleUndoMove = useCallback(() => {
+    if (!canUndo) return;
     const g = chessRef.current;
-    if (analyzedMoves.length === 0) return;
-
-    // Se a IA já respondeu, desfazemos o lance da IA + o lance do usuário; se ainda não, só o do usuário
     let undos = 0;
-    if (g.turn() === playerColor && analyzedMoves.length >= 2) {
-      g.undo();
-      g.undo();
-      undos = 2;
-    } else if (g.turn() !== playerColor) {
-      g.undo();
-      undos = 1;
+
+    if (mode === 'two_players') {
+      if (g.undo()) undos = 1;
+    } else {
+      // Se a IA estava pensando (vez da IA), desfazemos apenas o lance do jogador (1)
+      // Se já é a vez do jogador e o último lance foi da IA, desfazemos IA + jogador (2)
+      if (g.turn() !== playerColor) {
+        if (g.undo()) undos = 1;
+      } else {
+        const lastIsAI = moveLogRef.current[moveLogRef.current.length - 1]?.color !== playerColor;
+        if (lastIsAI && moveLogRef.current.length >= 2) {
+          g.undo();
+          g.undo();
+          undos = 2;
+        } else if (g.undo()) {
+          undos = 1;
+        }
+      }
     }
 
     if (undos > 0) {
+      turnTokenRef.current += 1;
+      setAiThinking(false);
+      setGuidedAnalyzing(false);
       sfx.playMenuSelect();
-      setAnalyzedMoves((prev) => prev.slice(0, prev.length - undos));
-      setGuidedFeedback(null);
-      setFen(g.fen());
-    }
-  };
 
-  // Orientação visual do tabuleiro
+      const removed = moveLogRef.current.slice(moveLogRef.current.length - undos);
+      const remaining = moveLogRef.current.slice(0, moveLogRef.current.length - undos);
+      moveLogRef.current = remaining;
+
+      for (const r of removed) {
+        pendingAnalysisRef.current.delete(r.seq);
+        delete analysisBySeqRef.current[r.seq];
+      }
+
+      setMoveLog(remaining);
+      setAnalysisBySeq({ ...analysisBySeqRef.current });
+      setFen(g.fen());
+
+      // Atualizar feedback da Partida Guiada para o lance anterior do usuário (se houver)
+      const prevUserMove = [...remaining].reverse().find((m) => m.color === playerColor);
+      setGuidedFeedback(prevUserMove ? analysisBySeqRef.current[prevUserMove.seq] ?? null : null);
+    }
+  }, [canUndo, mode, playerColor]);
+
+  // Atalho Ctrl+Z para voltar jogada
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndoMove();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndoMove]);
+
   const baseOrientation: 'w' | 'b' =
     mode === 'two_players' && autoRotate2P
       ? chessRef.current.turn()
@@ -341,13 +479,14 @@ export const GameArena: React.FC<GameArenaProps> = ({
       : 'w'
     : baseOrientation;
 
-  const lastAnalyzed = analyzedMoves[analyzedMoves.length - 1] ?? null;
+  const lastEntry = moveLog[moveLog.length - 1] ?? null;
+  const lastAnalyzed = lastEntry ? analysisBySeq[lastEntry.seq] ?? null : null;
+
   const currentOpening = useMemo(
-    () => detectOpeningForHistory(analyzedMoves.map((m) => m.san)),
-    [analyzedMoves]
+    () => detectOpeningForHistory(moveLog.map((m) => m.san)),
+    [moveLog]
   );
 
-  // Setas na Partida Guiada: se o último lance do usuário teve nota <= 7 e não foi o melhor lance, mostramos a seta verde do melhor lance!
   const guidedArrows = useMemo<BoardArrow[]>(() => {
     if (mode !== 'guided' || !guidedFeedback) return [];
     const sameMove =
@@ -358,7 +497,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         {
           from: guidedFeedback.bestMoveFrom,
           to: guidedFeedback.bestMoveTo,
-          color: '#10b981', // Seta Esmeralda mostrando qual lance seria melhor
+          color: '#10b981',
         },
       ];
     }
@@ -373,7 +512,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     const name = isWhite ? whiteName : blackName;
     const rating = isWhite ? whiteRating : blackRating;
     const clockSec = isWhite ? whiteTime : blackTime;
-    const isActiveTurn = !finishedRecord && chessRef.current.turn() === sideColor;
+    const isActiveTurn = !finishedRecord && !finalizing && chessRef.current.turn() === sideColor;
     const isAI = mode !== 'two_players' && sideColor !== playerColor;
 
     return (
@@ -402,7 +541,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               </span>
               {isAI && aiThinking && (
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 animate-pulse">
-                  Calculando...
+                  Pensando...
                 </span>
               )}
             </div>
@@ -430,18 +569,21 @@ export const GameArena: React.FC<GameArenaProps> = ({
     );
   };
 
-  // Agrupar lances em pares (1. e4 e5)
   const moveRows = useMemo(() => {
-    const rows: Array<{ num: number; white?: AnalyzedMove; black?: AnalyzedMove }> = [];
-    for (let i = 0; i < analyzedMoves.length; i += 2) {
+    const rows: Array<{
+      num: number;
+      white?: RawMoveEntry;
+      black?: RawMoveEntry;
+    }> = [];
+    for (let i = 0; i < moveLog.length; i += 2) {
       rows.push({
         num: Math.floor(i / 2) + 1,
-        white: analyzedMoves[i],
-        black: analyzedMoves[i + 1],
+        white: moveLog[i],
+        black: moveLog[i + 1],
       });
     }
     return rows;
-  }, [analyzedMoves]);
+  }, [moveLog]);
 
   return (
     <div className="min-h-screen arcade-grid-bg px-3 py-4 sm:px-6 flex flex-col">
@@ -481,18 +623,21 @@ export const GameArena: React.FC<GameArenaProps> = ({
         )}
       </div>
 
-      {/* Área Central: Tabuleiro + Painel Lateral (Assistente Guiado / Planilha) */}
+      {/* Área Central */}
       <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start my-auto">
-        {/* Coluna do Tabuleiro */}
         <div className="lg:col-span-7 flex flex-col items-center gap-2.5">
           <div className="w-full max-w-[565px]">{renderPlayerBar(topColor)}</div>
 
           <ChessBoardView
             fen={fen}
             orientation={boardOrientation}
-            interactive={!finishedRecord && !aiThinking}
+            interactive={!finishedRecord && !finalizing && !aiThinking}
             allowedTurnColor={mode === 'two_players' ? 'both' : playerColor}
-            lastMove={lastAnalyzed ? { from: lastAnalyzed.from, to: lastAnalyzed.to } : null}
+            lastMove={
+              lastEntry
+                ? { from: lastEntry.from, to: lastEntry.to, seq: lastEntry.seq }
+                : null
+            }
             arrows={guidedArrows}
             badgeOnSquare={
               mode === 'guided' && guidedFeedback
@@ -507,9 +652,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
           <div className="w-full max-w-[565px]">{renderPlayerBar(bottomColor)}</div>
         </div>
 
-        {/* Coluna Direita: Assistente da Partida Guiada + Planilha Oficial + Controles */}
         <div className="lg:col-span-5 flex flex-col gap-3.5 w-full">
-          {/* PAINEL DO ASSISTENTE DA PARTIDA GUIADA (NOTA 1 A 10) */}
+          {/* PAINEL DO ASSISTENTE DA PARTIDA GUIADA */}
           {mode === 'guided' && (
             <div className="bg-slate-900/95 border-2 border-cyan-500/40 rounded-2xl p-4 shadow-[0_0_25px_rgba(6,182,212,0.12)]">
               <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-800">
@@ -519,15 +663,21 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     Mestre Assistente • Nota da Jogada
                   </span>
                 </div>
-                {guidedFeedback && (
-                  <span
-                    className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${
-                      CLASSIFICATION_META[guidedFeedback.classification].colorClass
-                    }`}
-                  >
-                    {CLASSIFICATION_META[guidedFeedback.classification].symbol}{' '}
-                    {CLASSIFICATION_META[guidedFeedback.classification].label}
+                {guidedAnalyzing ? (
+                  <span className="text-[11px] font-bold text-cyan-300 animate-pulse">
+                    Avaliando...
                   </span>
+                ) : (
+                  guidedFeedback && (
+                    <span
+                      className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${
+                        CLASSIFICATION_META[guidedFeedback.classification].colorClass
+                      }`}
+                    >
+                      {CLASSIFICATION_META[guidedFeedback.classification].symbol}{' '}
+                      {CLASSIFICATION_META[guidedFeedback.classification].label}
+                    </span>
+                  )
                 )}
               </div>
 
@@ -538,7 +688,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {/* Placar Grande de 1 a 10 */}
                   <div className="flex items-center gap-3.5">
                     <div
                       className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center shrink-0 border-2 shadow-lg ${
@@ -565,12 +714,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     </div>
                   </div>
 
-                  {/* Explicação didática para leigos */}
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed bg-slate-950/70 p-3 rounded-xl border border-slate-800">
                     {renderCoachMarkdown(guidedFeedback.explanation)}
                   </p>
 
-                  {/* Se a jogada foi ruim/imprecisa, destacar qual jogada seria melhor! */}
                   {guidedFeedback.score1To10 <= 7 &&
                     (guidedFeedback.from !== guidedFeedback.bestMoveFrom ||
                       guidedFeedback.to !== guidedFeedback.bestMoveTo) && (
@@ -589,9 +736,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
                             {renderCoachMarkdown(guidedFeedback.betterMoveReason)}
                           </p>
                         )}
-                        {!finishedRecord && (
+                        {canUndo && (
                           <button
-                            onClick={handleGuidedRetryMove}
+                            onClick={handleUndoMove}
                             className="w-full mt-1 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-xs font-bold transition cursor-pointer"
                           >
                             ↩ Voltar lance e tentar {guidedFeedback.bestMoveSan}
@@ -604,11 +751,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           )}
 
-          {/* Planilha Oficial de Lances (Notação Algébrica FIDE) */}
+          {/* Planilha Oficial de Lances + Controles */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col">
             <div className="flex items-center justify-between mb-2.5">
               <span className="font-game text-xs font-bold uppercase tracking-wider text-slate-400">
-                Planilha de Lances ({analyzedMoves.length} meios-lances)
+                Planilha de Lances ({moveLog.length} meios-lances)
               </span>
               <button
                 onClick={() => setManualFlip((f) => !f)}
@@ -625,81 +772,99 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   Aguardando o primeiro lance (1. e4, 1. d4...)
                 </div>
               ) : (
-                moveRows.map((row) => (
-                  <div
-                    key={row.num}
-                    className="grid grid-cols-12 items-center px-2 py-1 rounded hover:bg-slate-900/80"
-                  >
-                    <span className="col-span-2 text-slate-500 font-mono">{row.num}.</span>
-                    <span className="col-span-5 font-semibold text-slate-200 flex items-center gap-1.5">
-                      {row.white?.san}
-                      {mode === 'guided' && row.white && row.white.color === playerColor && (
-                        <span className="text-[10px] px-1 rounded bg-slate-800 text-cyan-300">
-                          {row.white.score1To10}/10
-                        </span>
-                      )}
-                    </span>
-                    <span className="col-span-5 font-semibold text-slate-300 flex items-center gap-1.5">
-                      {row.black?.san ?? ''}
-                      {mode === 'guided' && row.black && row.black.color === playerColor && (
-                        <span className="text-[10px] px-1 rounded bg-slate-800 text-cyan-300">
-                          {row.black.score1To10}/10
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                ))
+                moveRows.map((row) => {
+                  const wAnalysis = row.white ? analysisBySeq[row.white.seq] : undefined;
+                  const bAnalysis = row.black ? analysisBySeq[row.black.seq] : undefined;
+                  return (
+                    <div
+                      key={row.num}
+                      className="grid grid-cols-12 items-center px-2 py-1 rounded hover:bg-slate-900/80"
+                    >
+                      <span className="col-span-2 text-slate-500 font-mono">{row.num}.</span>
+                      <span className="col-span-5 font-semibold text-slate-200 flex items-center gap-1.5">
+                        {row.white?.san}
+                        {mode === 'guided' &&
+                          row.white &&
+                          row.white.color === playerColor &&
+                          wAnalysis && (
+                            <span className="text-[10px] px-1 rounded bg-slate-800 text-cyan-300">
+                              {wAnalysis.score1To10}/10
+                            </span>
+                          )}
+                      </span>
+                      <span className="col-span-5 font-semibold text-slate-300 flex items-center gap-1.5">
+                        {row.black?.san ?? ''}
+                        {mode === 'guided' &&
+                          row.black &&
+                          row.black.color === playerColor &&
+                          bAnalysis && (
+                            <span className="text-[10px] px-1 rounded bg-slate-800 text-cyan-300">
+                              {bAnalysis.score1To10}/10
+                            </span>
+                          )}
+                      </span>
+                    </div>
+                  );
+                })
               )}
             </div>
 
-            {/* Botões de Ação da Partida */}
-            {!finishedRecord && (
-              <div className="grid grid-cols-2 gap-2.5 mt-3">
+            {/* Botões de Ação da Partida (incluindo Voltar Jogada!) */}
+            {!finishedRecord && !finalizing && (
+              <div className="space-y-2 mt-3">
                 <button
-                  onClick={() => {
-                    if (analyzedMoves.length < 6 && mode !== 'two_players') {
-                      // Evitar empate sem jogar no turno 1 em partidas ranqueadas; mas permitir se ambos concordarem em 2P ou posição equilibrada
-                    }
-                    // No modo contra IA, a IA aceita empate se não estiver vencendo por mais de 1.5 peão!
-                    if (mode === 'two_players') {
-                      finalizeGame('1/2-1/2', 'Empate por Comum Acordo', analyzedMoves);
-                    } else {
-                      const lastEvalWhite = lastAnalyzed?.evalAfterCp ?? 0;
-                      const aiEval = playerColor === 'w' ? -lastEvalWhite : lastEvalWhite;
-                      if (analyzedMoves.length >= 10 && aiEval < 140) {
-                        finalizeGame('1/2-1/2', 'Empate Aceito pelo Adversário', analyzedMoves);
-                      } else {
-                        alert(
-                          analyzedMoves.length < 10
-                            ? 'Pelas regras de torneio (Regra de Sofia FIDE), jogue pelo menos 5 lances completos antes de propor empate!'
-                            : `${opponent?.name ?? 'O adversário'} recusou o empate pois prefere continuar lutando na posição!`
-                        );
-                      }
-                    }
-                  }}
-                  className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+                  onClick={handleUndoMove}
+                  disabled={!canUndo}
+                  title="Desfazer sua última jogada (Ctrl+Z)"
+                  className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-400/45 text-xs font-bold text-amber-200 transition cursor-pointer"
                 >
-                  <Handshake className="w-4 h-4 text-sky-400" />
-                  <span>Propor Empate</span>
+                  <Undo2 className="w-4 h-4 text-amber-300" />
+                  <span>Voltar Jogada (Ctrl+Z)</span>
                 </button>
 
-                <button
-                  onClick={() => {
-                    const winner: '1-0' | '0-1' =
-                      mode === 'two_players'
-                        ? chessRef.current.turn() === 'w'
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    onClick={() => {
+                      if (mode === 'two_players') {
+                        void finalizeGame('1/2-1/2', 'Empate por Comum Acordo');
+                      } else {
+                        const lastEvalWhite = lastAnalyzed?.evalAfterCp ?? 0;
+                        const aiEval = playerColor === 'w' ? -lastEvalWhite : lastEvalWhite;
+                        if (moveLog.length >= 10 && aiEval < 140) {
+                          void finalizeGame('1/2-1/2', 'Empate Aceito pelo Adversário');
+                        } else {
+                          alert(
+                            moveLog.length < 10
+                              ? 'Pelas regras de torneio (Regra de Sofia FIDE), jogue pelo menos 5 lances completos antes de propor empate!'
+                              : `${opponent?.name ?? 'O adversário'} recusou o empate pois prefere continuar lutando na posição!`
+                          );
+                        }
+                      }
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+                  >
+                    <Handshake className="w-4 h-4 text-sky-400" />
+                    <span>Propor Empate</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      const winner: '1-0' | '0-1' =
+                        mode === 'two_players'
+                          ? chessRef.current.turn() === 'w'
+                            ? '0-1'
+                            : '1-0'
+                          : playerColor === 'w'
                           ? '0-1'
-                          : '1-0'
-                        : playerColor === 'w'
-                        ? '0-1'
-                        : '1-0';
-                    finalizeGame(winner, 'Abandono (Resignação)', analyzedMoves);
-                  }}
-                  className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/70 text-xs font-bold text-rose-200 transition cursor-pointer"
-                >
-                  <Flag className="w-4 h-4 text-rose-400" />
-                  <span>Abandonar</span>
-                </button>
+                          : '1-0';
+                      void finalizeGame(winner, 'Abandono (Resignação)');
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800/70 text-xs font-bold text-rose-200 transition cursor-pointer"
+                  >
+                    <Flag className="w-4 h-4 text-rose-400" />
+                    <span>Abandonar</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -728,7 +893,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
               <p className="text-xs text-slate-400 mt-1">{finishedRecord.terminationReason}</p>
             </div>
 
-            {/* Resumo de Precisão */}
             <div className="grid grid-cols-2 gap-3 bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
               <div>
                 <div className="text-[11px] text-slate-400 truncate">♔ {whiteName}</div>

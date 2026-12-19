@@ -15,7 +15,7 @@ interface ChessBoardViewProps {
   orientation: 'w' | 'b';
   interactive: boolean;
   allowedTurnColor?: 'w' | 'b' | 'both';
-  lastMove?: { from: string; to: string } | null;
+  lastMove?: { from: string; to: string; seq?: number } | null;
   arrows?: BoardArrow[];
   badgeOnSquare?: { square: string; classification: MoveClassification } | null;
   showEvalBar?: boolean;
@@ -240,16 +240,37 @@ export const ChessBoardView: React.FC<ChessBoardViewProps> = ({
                     </span>
                   )}
 
-                  {/* Peça SVG */}
-                  {piece && (
-                    <div
-                      draggable={canControlCurrentTurn && piece.color === turn}
-                      onDragStart={(e) => handleDragStart(e, sq)}
-                      className="w-[84%] h-[84%] z-10 transition-transform duration-100 active:scale-110"
-                    >
-                      <ChessPieceSvg type={piece.type} color={piece.color} />
-                    </div>
-                  )}
+                  {/* Peça SVG com deslizamento suave do quadrado de origem ao destino */}
+                  {piece && (() => {
+                    const shouldGlide = Boolean(lastMove && lastMove.to === sq && lastMove.from !== sq);
+                    let glideStyle: React.CSSProperties | undefined;
+                    if (shouldGlide && lastMove) {
+                      const fromFile = FILES.indexOf(lastMove.from[0]);
+                      const fromRank = RANKS.indexOf(lastMove.from[1]);
+                      const fromVisCol = orientation === 'w' ? fromFile : 7 - fromFile;
+                      const fromVisRow = orientation === 'w' ? fromRank : 7 - fromRank;
+                      const dxPct = (fromVisCol - visualCol) * 100;
+                      const dyPct = (fromVisRow - visualRow) * 100;
+                      glideStyle = {
+                        ['--glide-x' as string]: `${dxPct}%`,
+                        ['--glide-y' as string]: `${dyPct}%`,
+                      };
+                    }
+                    const isDraggablePiece = canControlCurrentTurn && piece.color === turn;
+                    return (
+                      <div
+                        key={shouldGlide ? `glide_${lastMove?.seq ?? 0}_${sq}` : sq}
+                        draggable={isDraggablePiece}
+                        onDragStart={(e) => handleDragStart(e, sq)}
+                        style={glideStyle}
+                        className={`w-[84%] h-[84%] z-10 transition-transform duration-100 ${
+                          isDraggablePiece ? 'hover:scale-105 active:scale-110' : ''
+                        } ${shouldGlide ? 'animate-piece-glide' : ''}`}
+                      >
+                        <ChessPieceSvg type={piece.type} color={piece.color} />
+                      </div>
+                    );
+                  })()}
 
                   {/* Indicador de lance legal */}
                   {isLegalTarget && !isCaptureTarget && (

@@ -122,7 +122,7 @@ export function calculateFideRatingChange(params: {
 
   const rawDelta = kFactor * (params.score - expectedScore);
   const roundedDelta = Math.round(rawDelta);
-  const newRating = Math.max(400, params.playerRating + roundedDelta);
+  const newRating = Math.max(250, params.playerRating + roundedDelta);
   const everReached2400 = params.everReached2400 || newRating >= 2400;
 
   const candidateTitle = getTitleForRating(newRating);
@@ -199,7 +199,7 @@ export const TIER_METADATA: Record<
 > = {
   iniciante: {
     label: 'Iniciante',
-    rangeLabel: '400 – 899',
+    rangeLabel: '250 – 899',
     badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     description: 'Aprendendo os movimentos, capturas básicas e primeiros xeques.',
   },
@@ -255,9 +255,9 @@ export function pickNextPlacementOpponent(
   const last = placementGames[placementGames.length - 1];
   const stepIndex = Math.min(4, placementGames.length);
 
-  const winSteps = [0, 420, 340, 380, 420];
-  const drawSteps = [0, 220, 180, 200, 220];
-  const lossSteps = [0, 120, 100, 110, 120];
+  const winSteps = [0, 280, 350, 400, 450];
+  const drawSteps = [0, 140, 175, 200, 230];
+  const lossSteps = [0, 60, 75, 85, 95];
 
   const step =
     last.score === 1
@@ -317,12 +317,12 @@ export function calculateInitialFideRatingFromPlacement(
   let initialRating: number;
 
   if (totalScore <= 0) {
-    initialRating = Math.max(400, Math.round(minOpp - 50));
+    initialRating = Math.max(250, Math.round(minOpp - 40));
   } else if (totalScore >= n) {
-    initialRating = Math.min(2300, Math.round(maxOpp + 80));
+    initialRating = Math.min(2300, Math.round(maxOpp + 90));
   } else {
     // Busca binária para resolver o Rating de Performance FIDE (MLE)
-    let low = 400;
+    let low = 250;
     let high = 2600;
     for (let iter = 0; iter < 40; iter++) {
       const mid = (low + high) / 2;
@@ -336,7 +336,7 @@ export function calculateInitialFideRatingFromPlacement(
         high = mid;
       }
     }
-    initialRating = Math.max(400, Math.min(2300, Math.round((low + high) / 2)));
+    initialRating = Math.max(250, Math.min(2300, Math.round((low + high) / 2)));
   }
 
   return {

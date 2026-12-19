@@ -34,6 +34,20 @@
   50% { transform: translateY(-6px); }
 }
 
+@keyframes pieceGlide {
+  0% {
+    transform: translate3d(var(--glide-x, 0%), var(--glide-y, 0%), 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-piece-glide {
+  animation: pieceGlide 165ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
+
 .animate-float {
   animation: floatSlow 4s ease-in-out infinite;
 }
